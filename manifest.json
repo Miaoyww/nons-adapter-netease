@@ -1,6 +1,7 @@
 {
   "version": "2.0.0",
   "authors": [{ "name": "Miaoyww" }],
+  "repository": "https://github.com/Miaoyww/nsa-netease",
   "source": {
     "id": "netease",
     "name": "网易云音乐",
