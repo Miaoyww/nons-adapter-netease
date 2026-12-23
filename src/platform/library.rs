@@ -446,13 +446,13 @@ fn entity_detail(body: &Value, kind: &str) -> AppResult<EntityDetail> {
     .ok_or("音乐详情缺失")?;
     let mut item = collection(value, kind).ok_or("音乐详情 ID 缺失")?;
     if kind == "artist" {
-        item.cover = crate::cover::image(
-            value
-                .get("avatar")
-                .or_else(|| value.get("cover"))
-                .and_then(Value::as_str)
-                .unwrap_or(&item.cover),
-        );
+        if let Some(url) = value
+            .get("avatar")
+            .or_else(|| value.get("cover"))
+            .and_then(Value::as_str)
+        {
+            item.cover = crate::cover::reference(url);
+        }
         item.track_count = value.get("musicSize").and_then(Value::as_u64).unwrap_or(0);
     }
     Ok(EntityDetail {
@@ -514,7 +514,7 @@ pub(super) fn collection(value: &Value, kind: &str) -> Option<Collection> {
         id,
         kind: kind.into(),
         name: text(value, "name").into(),
-        cover: crate::cover::image(
+        cover: crate::cover::reference(
             ["img1v1Url", "picUrl", "coverImgUrl"]
                 .iter()
                 .map(|key| text(value, key))
@@ -696,12 +696,16 @@ mod tests {
                 assert!(detail.item.cover.is_empty());
             } else {
                 assert_eq!(
-                    detail.item.cover.url(CoverSize::Original),
-                    "https://p1.music.126.net/artist.jpg"
+                    detail.item.cover.as_reference(),
+                    Some("https://p1.music.126.net/artist.jpg")
                 );
                 assert_eq!(
-                    detail.item.cover.url(CoverSize::Large),
-                    "https://p1.music.126.net/artist.jpg?param=512y512"
+                    crate::cover::resolve(
+                        detail.item.cover.as_reference().unwrap(),
+                        CoverSize::Large
+                    )
+                    .as_deref(),
+                    Some("https://p1.music.126.net/artist.jpg?param=512y512")
                 );
             }
             let item = crate::netease_business::entity(detail.item).unwrap();
@@ -790,7 +794,10 @@ mod tests {
     fn album_and_artist_metadata_are_adapted_to_collection_cards() {
         let album = collection(&json!({"id":2,"name":"Album","picUrl":"https://example.com/a.jpg","artists":[{"name":"Singer"}]}), "album").unwrap();
         assert_eq!(album.subtitle, "Singer");
-        assert_eq!(album.cover, "https://example.com/a.jpg");
+        assert_eq!(
+            album.cover.as_reference(),
+            Some("https://example.com/a.jpg")
+        );
         assert!(collection(&json!({"id":1,"type":"VIDEO"}), "playlist").is_none());
     }
 

@@ -656,7 +656,7 @@ fn track_from_json(song: &Value) -> Option<Track> {
             .or_else(|| song.get("duration"))
             .and_then(Value::as_u64)
             .unwrap_or(0),
-        cover: crate::cover::image(
+        cover: crate::cover::reference(
             album
                 .and_then(|v| v.get("picUrl"))
                 .and_then(Value::as_str)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 曲目与集合封面改为适配器不透明引用，通过 `resolve-cover` 生成对应尺寸 CDN 地址；头像保留公网 URL。
+
 - 破坏性升级共享音乐契约到版本 2；`RequestContext.deadline` 可省略，有声明的期限按原值执行。
 
 - 移除 manifest 网络宿主声明、封面主机清单与通用响应/JSON 字节上限；保留平台分页、歌词、音质和试听范围校验。

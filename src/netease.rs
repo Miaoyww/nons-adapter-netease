@@ -244,6 +244,21 @@ impl MusicAdapter for NeteaseAdapter {
             self.invalidate_on_error(result, context).await
         }))
     }
+    fn resolve_cover<'a>(
+        &'a self,
+        request: &'a nons_music_adapter_sdk::cover::CoverRequest,
+        context: &'a RequestContext,
+    ) -> AdapterFuture<'a, nons_music_adapter_sdk::cover::CoverResource> {
+        Box::pin(Self::within_context(context, async move {
+            request.validate()?;
+            let url = crate::cover::resolve(&request.reference, request.size)
+                .ok_or(ErrorCode::InvalidData)?;
+            Ok(nons_music_adapter_sdk::cover::CoverResource {
+                url,
+                headers: Vec::new(),
+            })
+        }))
+    }
 }
 pub fn session(client: &Netease) -> SessionContext {
     let source = SourceId::try_from("netease".to_owned()).unwrap();
@@ -269,10 +284,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn descriptor_uses_contract_two_without_populated_cover_hosts() {
+    fn descriptor_uses_current_contract_without_populated_cover_hosts() {
         let adapter = NeteaseAdapter::new(Arc::new(Netease::with_cookie(None)));
         let value = serde_json::to_value(MusicAdapter::descriptor(&adapter)).unwrap();
-        assert_eq!(value["contractVersion"], 2);
+        assert_eq!(value["contractVersion"], 3);
         assert!(value
             .get("coverHosts")
             .is_none_or(|hosts| hosts.as_array().is_some_and(Vec::is_empty)));
