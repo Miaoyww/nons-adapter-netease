@@ -763,7 +763,7 @@ dependencies = [
 [[package]]
 name = "nons-music-adapter-sdk"
 version = "2.0.0"
-source = "git+https://github.com/Miaoyww/Nons.git#f4c9d159c2c5aec79ef09b2d360834a7b02fb26e"
+source = "git+https://github.com/Miaoyww/Nons.git#8682fe2b5f10df8c9d27b23e86ce6f6c15f75d7d"
 dependencies = [
  "serde",
  "serde_json",
