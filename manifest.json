@@ -1,7 +1,7 @@
 {
-  "version": "2.1.0",
+  "version": "2.1.1",
   "authors": [{ "name": "Miaoyww" }],
-  "repository": "https://github.com/Miaoyww/nsa-netease",
+  "repository": "https://github.com/Miaoyww/nons-adapter-netease",
   "source": {
     "id": "netease",
     "name": "网易云音乐",
