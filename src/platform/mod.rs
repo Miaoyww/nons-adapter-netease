@@ -23,6 +23,7 @@ pub struct Netease {
     domain: Option<String>,
     pub(crate) accounts:
         Option<std::sync::Arc<dyn nons_music_adapter_sdk::account::ProviderAccounts>>,
+    report_metadata: Mutex<Option<std::sync::Arc<crate::report::metadata::MetadataCache>>>,
     frozen: bool,
     session_generation: std::sync::atomic::AtomicU64,
 }
@@ -113,6 +114,20 @@ impl Netease {
                 "登录状态锁不可用".into()
             })
     }
+    pub(crate) fn attach_report_metadata(
+        &self,
+        cache: std::sync::Arc<crate::report::metadata::MetadataCache>,
+    ) {
+        if let Ok(mut slot) = self.report_metadata.lock() {
+            *slot = Some(cache);
+        }
+    }
+    fn report_metadata(&self) -> Option<std::sync::Arc<crate::report::metadata::MetadataCache>> {
+        self.report_metadata
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
     pub fn with_accounts(
         accounts: std::sync::Arc<dyn nons_music_adapter_sdk::account::ProviderAccounts>,
     ) -> Self {
@@ -124,6 +139,7 @@ impl Netease {
             cookie: Mutex::new(None),
             domain: None,
             accounts: Some(accounts),
+            report_metadata: Mutex::new(None),
             frozen: false,
             session_generation: Default::default(),
         }
@@ -158,6 +174,7 @@ impl Netease {
             cookie: Mutex::new(cookie),
             domain: self.domain.clone(),
             accounts: self.accounts.clone(),
+            report_metadata: Mutex::new(self.report_metadata()),
             frozen: true,
             session_generation: std::sync::atomic::AtomicU64::new(context.session.generation),
         })
@@ -176,9 +193,13 @@ impl Netease {
             ),
         )
         .await?;
-        body.pointer("/songs/0")
-            .and_then(track_from_json)
-            .ok_or_else(|| nons_music_adapter_sdk::ErrorCode::NotFound.into())
+        let song = body
+            .pointer("/songs/0")
+            .ok_or(nons_music_adapter_sdk::ErrorCode::NotFound)?;
+        if let Some(cache) = self.report_metadata() {
+            cache.record_song_json(song);
+        }
+        track_from_json(song).ok_or_else(|| nons_music_adapter_sdk::ErrorCode::NotFound.into())
     }
     /// Probe-only constructor; the caller owns storage and authorization.
     pub fn with_cookie(cookie: Option<String>) -> Self {
@@ -190,6 +211,7 @@ impl Netease {
             cookie: Mutex::new(cookie),
             domain: None,
             accounts: None,
+            report_metadata: Default::default(),
             frozen: false,
             session_generation: Default::default(),
         }
@@ -292,6 +314,9 @@ impl Netease {
         let item = body.pointer("/data/0").ok_or(ErrorCode::NotFound)?;
         if item.get("id").and_then(Value::as_u64) != Some(id) {
             return Err(ErrorCode::InvalidData.into());
+        }
+        if let Some(cache) = self.report_metadata() {
+            cache.record_playback_item(item);
         }
         let uri = item
             .get("url")
@@ -478,6 +503,9 @@ impl Netease {
         let generation = self.session_generation();
         let query = self.query()?;
         let body = checked(self.client.login_status(&query)).await?;
+        if let Some(cache) = self.report_metadata() {
+            cache.record_profile_json(&body);
+        }
         let profile = account_profile(&body);
         if profile.is_none() && !self.frozen {
             self.invalidate_session(generation).await;
@@ -1160,6 +1188,7 @@ mod tests {
             cookie: Default::default(),
             domain: None,
             accounts: None,
+            report_metadata: Default::default(),
             frozen: false,
             session_generation: Default::default(),
         };

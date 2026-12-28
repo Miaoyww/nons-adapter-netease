@@ -9,6 +9,7 @@ mod diagnostics;
 mod netease;
 mod netease_business;
 pub mod platform;
+mod report;
 pub use netease::{numeric_id, reference, session, NeteaseAdapter};
 pub use netease_business::{kind, reference as entity_reference};
 fn now_ms() -> u64 {

@@ -10,6 +10,7 @@ pub struct NeteaseAdapter {
     descriptor: SourceDescriptor,
     credential_queries: Arc<tokio::sync::Semaphore>,
     credential_playback: Arc<tokio::sync::Semaphore>,
+    reporter: Arc<crate::report::PlaybackReporter>,
 }
 impl NeteaseAdapter {
     async fn within_context<T>(
@@ -119,10 +120,19 @@ impl NeteaseAdapter {
         result
     }
     pub fn new(client: Arc<Netease>) -> Self {
+        Self::with_state(client, None)
+    }
+    pub fn with_state(
+        client: Arc<Netease>,
+        state: Option<Arc<dyn nons_music_adapter_sdk::account::ProviderState>>,
+    ) -> Self {
+        let reporter = Arc::new(crate::report::PlaybackReporter::new(state, None));
+        client.attach_report_metadata(reporter.metadata.clone());
         Self {
             client,
             credential_queries: Arc::new(tokio::sync::Semaphore::new(4)),
             credential_playback: Arc::new(tokio::sync::Semaphore::new(2)),
+            reporter,
             descriptor: SourceDescriptor {
                 source: SourceId::try_from("netease".to_owned()).expect("reserved source"),
                 display_name: "网易云音乐".into(),
@@ -161,6 +171,7 @@ impl NeteaseAdapter {
                     Capability::PlaylistWrite,
                     Capability::Recommendations,
                     Capability::PrivateFm,
+                    Capability::PlaybackReport,
                 ]
                 .into_iter()
                 .collect(),
@@ -182,6 +193,44 @@ pub fn numeric_id(reference: &EntityRef) -> MusicResult<u64> {
 impl MusicAdapter for NeteaseAdapter {
     fn descriptor(&self) -> &SourceDescriptor {
         &self.descriptor
+    }
+    fn settings(&self) -> Option<nons_music_adapter_sdk::settings::AdapterSettingsDefinition> {
+        use nons_music_adapter_sdk::settings::{
+            AdapterSettingEditor, AdapterSettingField, AdapterSettingsDefinition,
+        };
+        Some(AdapterSettingsDefinition {
+            version: 1,
+            fields: vec![AdapterSettingField {
+                key: crate::report::SETTING_ENABLED.into(),
+                title: "上报听歌记录（实验性）".into(),
+                description:
+                    "通过非官方协议向网易云上报播放状态、时长、音质、来源与设备标识；不保证计入最近播放、排行或长期留存。"
+                        .into(),
+                schema: serde_json::json!({"type": "boolean"}),
+                default: serde_json::json!(false),
+                apply: "live".into(),
+                group: None,
+                editor: AdapterSettingEditor {
+                    kind: "switch".into(),
+                    min: None,
+                    max: None,
+                    step: None,
+                    unit: None,
+                    options: Vec::new(),
+                },
+            }],
+        })
+    }
+    fn configure(&self, values: &serde_json::Map<String, serde_json::Value>) -> MusicResult<()> {
+        let enabled = values
+            .get(crate::report::SETTING_ENABLED)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        self.reporter.set_enabled(enabled);
+        Ok(())
+    }
+    fn revoke(&self) {
+        self.reporter.revoke();
     }
     fn business<'a>(
         &'a self,
@@ -257,6 +306,20 @@ impl MusicAdapter for NeteaseAdapter {
                 url,
                 headers: Vec::new(),
             })
+        }))
+    }
+    fn report_playback<'a>(
+        &'a self,
+        request: &'a nons_music_adapter_sdk::playback_report::PlaybackReportRequest,
+        context: &'a RequestContext,
+    ) -> AdapterFuture<'a, ()> {
+        Box::pin(Self::within_context(context, async move {
+            if !self.reporter.is_enabled() {
+                return Ok(());
+            }
+            let client = self.scoped_client(context).await?;
+            let result = self.reporter.report(&client, request, context).await;
+            self.invalidate_on_error(result, context).await
         }))
     }
 }
