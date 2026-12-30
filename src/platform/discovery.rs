@@ -115,6 +115,7 @@ impl Netease {
         } else {
             array(&body, "data")
         };
+        self.record_songs_json(values);
         Ok(values
             .iter()
             .take(100)

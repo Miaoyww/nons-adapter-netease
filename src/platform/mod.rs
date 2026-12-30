@@ -228,6 +228,13 @@ impl Netease {
         })
     }
 
+    pub(super) fn record_songs_json(&self, songs: &[Value]) {
+        if let Some(cache) = self.report_metadata() {
+            for song in songs {
+                cache.record_song_json(song);
+            }
+        }
+    }
     pub async fn search(&self, keyword: &str, offset: u32) -> AppResult<Vec<Track>> {
         if keyword.trim().is_empty() || keyword.len() > 256 {
             return Err("请输入不超过 256 字节的搜索词".into());
@@ -240,6 +247,9 @@ impl Netease {
             .param("offset", &offset.to_string());
         let body = checked(self.client.cloudsearch(&query)).await?;
         let songs = body.pointer("/result/songs").and_then(Value::as_array);
+        if let Some(songs) = songs {
+            self.record_songs_json(songs);
+        }
         Ok(songs
             .into_iter()
             .flatten()

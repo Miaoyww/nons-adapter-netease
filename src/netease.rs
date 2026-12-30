@@ -122,6 +122,13 @@ impl NeteaseAdapter {
     pub fn new(client: Arc<Netease>) -> Self {
         Self::with_state(client, None)
     }
+    pub fn with_diagnostics(
+        self,
+        diagnostics: Arc<dyn nons_music_adapter_sdk::account::ProviderDiagnostics>,
+    ) -> Self {
+        self.reporter.set_diagnostics(Some(diagnostics));
+        self
+    }
     pub fn with_state(
         client: Arc<Netease>,
         state: Option<Arc<dyn nons_music_adapter_sdk::account::ProviderState>>,
@@ -315,6 +322,7 @@ impl MusicAdapter for NeteaseAdapter {
     ) -> AdapterFuture<'a, ()> {
         Box::pin(Self::within_context(context, async move {
             if !self.reporter.is_enabled() {
+                self.reporter.report_disabled(request);
                 return Ok(());
             }
             let client = self.scoped_client(context).await?;

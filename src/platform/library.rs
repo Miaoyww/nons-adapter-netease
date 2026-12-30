@@ -318,10 +318,12 @@ impl Netease {
                     &ids.iter().map(u64::to_string).collect::<Vec<_>>().join(","),
                 );
                 let songs = checked(self.client.song_detail(&query)).await?;
+                let song_items = array(&songs, "songs");
+                self.record_songs_json(song_items);
                 // Match detail results to the playlist's order, including removed/unavailable songs.
                 Ok(TrackPage {
                     description,
-                    tracks: ordered_tracks(&ids, array(&songs, "songs")),
+                    tracks: ordered_tracks(&ids, song_items),
                     total,
                     more: (offset as usize).saturating_add(limit) < total,
                 })
@@ -333,6 +335,7 @@ impl Netease {
                     checked(self.client.artist_top_song(&query)).await?
                 };
                 let songs = array(&body, "songs");
+                self.record_songs_json(songs);
                 Ok(track_page(
                     songs.iter(),
                     songs.len(),
@@ -390,6 +393,7 @@ impl Netease {
             .param("order", "hot");
         let body = checked(self.client.artist_songs(&query)).await?;
         let songs = array(&body, "songs");
+        self.record_songs_json(songs);
         Ok(TrackPage {
             description: None,
             tracks: songs.iter().filter_map(track_from_json).collect(),

@@ -1,29 +1,49 @@
-//! Bounded session-scoped staging queue and NCBL v3 multipart uploader with cooldown.
+//! NCBL v3 multipart uploader with cooldown and structured non-sensitive outcomes.
 use super::{
     device::{DeviceIdentity, DeviceState},
     ncbl,
     payload::{self, DawnRecord},
 };
-use nons_music_adapter_sdk::{ErrorCode, MusicError, MusicResult};
 use std::{
-    collections::BTreeMap,
     sync::Mutex,
     time::{Duration, Instant},
 };
 
 pub(crate) const DEFAULT_UPLOAD_URL: &str =
     "https://clientlog3.music.163.com/api/clientlog/encrypt/upload?multiupload=true";
-const MAX_STAGED_SESSIONS: usize = 32;
 const FAILURE_THRESHOLD: u32 = 3;
 const COOLDOWN_DURATION: Duration = Duration::from_secs(10 * 60);
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 
-type SessionKey = (String, u64);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UploadSuccess {
+    pub http_status: u16,
+    pub platform_code: Option<i64>,
+    pub records: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UploadFailure {
+    Cooldown,
+    MissingSession,
+    Encode,
+    Send,
+    Decode {
+        http_status: u16,
+    },
+    Unauthenticated {
+        http_status: u16,
+        platform_code: Option<i64>,
+    },
+    Rejected {
+        http_status: u16,
+        platform_code: Option<i64>,
+    },
+}
 
 pub(crate) struct Uploader {
     url: String,
     http: reqwest::Client,
-    staged: Mutex<BTreeMap<String, (SessionKey, DawnRecord)>>,
     health: Mutex<Health>,
 }
 
@@ -42,70 +62,30 @@ impl Uploader {
         Self {
             url: upload_url.unwrap_or_else(|| DEFAULT_UPLOAD_URL.to_owned()),
             http,
-            staged: Mutex::new(BTreeMap::new()),
             health: Mutex::new(Health::default()),
         }
     }
 
     pub(crate) fn clear(&self) {
-        if let Ok(mut staged) = self.staged.lock() {
-            staged.clear();
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn pending_count(&self) -> usize {
-        self.staged.lock().map(|m| m.len()).unwrap_or(0)
-    }
-
-    pub(crate) fn stage_start(
-        &self,
-        session: SessionKey,
-        play_session_id: String,
-        record: DawnRecord,
-    ) {
-        let Ok(mut staged) = self.staged.lock() else {
-            return;
-        };
-        staged.retain(|_, (existing, _)| *existing == session);
-        if staged.len() >= MAX_STAGED_SESSIONS {
-            if let Some(first) = staged.keys().next().cloned() {
-                staged.remove(&first);
-            }
-        }
-        staged.insert(play_session_id, (session, record));
-    }
-
-    pub(crate) fn take_start(
-        &self,
-        session: &SessionKey,
-        play_session_id: &str,
-    ) -> Option<DawnRecord> {
-        let mut staged = self.staged.lock().ok()?;
-        let (existing, record) = staged.remove(play_session_id)?;
-        (existing == *session).then_some(record)
-    }
-
-    pub(crate) fn drop_session(&self, play_session_id: &str) {
-        if let Ok(mut staged) = self.staged.lock() {
-            staged.remove(play_session_id);
+        if let Ok(mut health) = self.health.lock() {
+            health.consecutive_failures = 0;
+            health.cooldown_until = None;
         }
     }
 
     pub(crate) async fn upload_batch(
         &self,
-        _session: &SessionKey,
         raw_cookie: &str,
         device: &DeviceIdentity,
         device_state: &DeviceState,
         records: &[DawnRecord],
-    ) -> MusicResult<()> {
+    ) -> Result<UploadSuccess, UploadFailure> {
         if self.in_cooldown() {
-            return Err(ErrorCode::RateLimited.into());
+            return Err(UploadFailure::Cooldown);
         }
         let cookies = ncbl::parse_cookie_map(raw_cookie);
         if cookies.get("MUSIC_U").is_none_or(|v| v.is_empty()) {
-            return Err(ErrorCode::Unauthenticated.into());
+            return Err(UploadFailure::MissingSession);
         }
         let meta_json = ncbl::build_meta_json(&cookies, device);
         let cookie_header = ncbl::build_cookie_header(&cookies, device);
@@ -114,7 +94,7 @@ impl Uploader {
         let (payload_bytes, frame_count) = ncbl::encrypt_ncbl_v3(meta_json.as_bytes(), &body, seq)
             .map_err(|error| {
                 crate::diagnostics::warn("report.ncbl.encode", &error);
-                MusicError::from(ErrorCode::Internal)
+                UploadFailure::Encode
             })?;
         if frame_count > 1 {
             let _ = device_state.reserve_seq(frame_count - 1);
@@ -127,7 +107,7 @@ impl Uploader {
         let part = reqwest::multipart::Part::bytes(payload_bytes)
             .file_name(file_name.clone())
             .mime_str("multipart/form-data")
-            .map_err(|_| ErrorCode::Internal)?;
+            .map_err(|_| UploadFailure::Encode)?;
         let form = reqwest::multipart::Form::new().part("file", part);
         let appver = cookies
             .get("appver")
@@ -138,6 +118,8 @@ impl Uploader {
             .http
             .post(&self.url)
             .header("Referer", "https://music.163.com/di")
+            .header("Accept-Encoding", "gzip,deflate")
+            .header("Accept-Language", "zh-CN,zh;q=0.8")
             .header(
                 "User-Agent",
                 format!("Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/{appver}"),
@@ -149,18 +131,22 @@ impl Uploader {
             .map_err(|error| {
                 self.record_failure();
                 crate::diagnostics::warn("report.upload.send", &error);
-                MusicError::from(ErrorCode::Network)
+                UploadFailure::Send
             })?;
 
         let status = response.status();
+        let http_status = status.as_u16();
         let json: serde_json::Value = response.json().await.map_err(|error| {
             self.record_failure();
             crate::diagnostics::warn("report.upload.decode", &error);
-            MusicError::from(ErrorCode::InvalidData)
+            UploadFailure::Decode { http_status }
         })?;
         let code = json.get("code").and_then(serde_json::Value::as_i64);
         if matches!(code, Some(301 | 302)) {
-            return Err(ErrorCode::Unauthenticated.into());
+            return Err(UploadFailure::Unauthenticated {
+                http_status,
+                platform_code: code,
+            });
         }
         let accepted = status.is_success()
             && code == Some(200)
@@ -173,18 +159,27 @@ impl Uploader {
             log::warn!(
                 target: "nons_adapter_netease::report",
                 "operation=report.upload accepted=false http_status={} platform_code={:?}",
-                status.as_u16(),
+                http_status,
                 code
             );
-            return Err(ErrorCode::Network.into());
+            return Err(UploadFailure::Rejected {
+                http_status,
+                platform_code: code,
+            });
         }
         self.record_success();
         log::info!(
             target: "nons_adapter_netease::report",
-            "operation=report.upload accepted=true records={}",
+            "operation=report.upload accepted=true http_status={} platform_code={:?} records={}",
+            http_status,
+            code,
             records.len()
         );
-        Ok(())
+        Ok(UploadSuccess {
+            http_status,
+            platform_code: code,
+            records: records.len(),
+        })
     }
 
     fn in_cooldown(&self) -> bool {
