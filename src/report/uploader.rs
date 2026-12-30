@@ -118,7 +118,6 @@ impl Uploader {
             .http
             .post(&self.url)
             .header("Referer", "https://music.163.com/di")
-            .header("Accept-Encoding", "gzip,deflate")
             .header("Accept-Language", "zh-CN,zh;q=0.8")
             .header(
                 "User-Agent",
