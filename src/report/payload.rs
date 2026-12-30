@@ -70,6 +70,9 @@ pub(crate) fn build_plv_record(
             "_addrefer": "",
             "_multirefers": [],
             "vipType": vip_type,
+            "is_audition": 0,
+            "fragment_id": null,
+            "playReason": [],
             "fee": meta.map_or(0, |m| m.fee),
             "file": file_type,
             "rightSource": meta.map_or(0, |m| m.right_source),
@@ -118,12 +121,15 @@ pub(crate) fn build_pld_record(
         "musiceffect_id": "",
         "app_mode": 2,
         "lyriceffect": "-1",
-        "displayMode": "classic",
+        "displayMode": "",
         "bitrate": bitrate,
         "bitrate_level": bitrate_level,
         "_addrefer": "",
         "_multirefers": [],
         "vipType": vip_type,
+        "is_audition": 0,
+        "fragment_id": null,
+        "playReason": [],
         "fee": meta.map_or(0, |m| m.fee),
         "file": file_type,
         "rightSource": meta.map_or(0, |m| m.right_source),
@@ -170,11 +176,10 @@ fn quality_fields(actual: Option<&str>, meta: Option<&TrackReportMeta>) -> (u64,
 
 fn mode_str(mode: PlaybackPlayMode) -> &'static str {
     match mode {
-        PlaybackPlayMode::Sequence => "order",
+        PlaybackPlayMode::Sequence | PlaybackPlayMode::PrivateFm => "order",
         PlaybackPlayMode::RepeatAll => "circulation",
-        PlaybackPlayMode::RepeatOne => "onecycle",
+        PlaybackPlayMode::RepeatOne => "single",
         PlaybackPlayMode::Shuffle => "random",
-        PlaybackPlayMode::PrivateFm => "fm",
     }
 }
 
@@ -205,8 +210,10 @@ fn origin_fields(
         PlaybackOriginKind::Liked => ("likeMusic", "list", entity_id),
         PlaybackOriginKind::Album => ("album", "album", entity_id),
         PlaybackOriginKind::Artist => ("artist", "artist", entity_id),
-        PlaybackOriginKind::DailyRecommendation => ("dailyRecommend", "song", song_id.to_string()),
-        PlaybackOriginKind::PrivateFm => ("fm", "song", song_id.to_string()),
+        PlaybackOriginKind::DailyRecommendation => {
+            ("dailySongRecommend", "song", song_id.to_string())
+        }
+        PlaybackOriginKind::PrivateFm => ("userfm", "song", song_id.to_string()),
         PlaybackOriginKind::Search => ("search", "song", song_id.to_string()),
         PlaybackOriginKind::History => ("history", "song", song_id.to_string()),
         PlaybackOriginKind::Direct | PlaybackOriginKind::Other => {
@@ -286,6 +293,9 @@ mod tests {
         assert_eq!(plv.data["source"], "playlist");
         assert_eq!(plv.data["sourcetype"], "list");
         assert_eq!(plv.data["sourceId"], "777");
+        assert_eq!(plv.data["is_audition"], 0);
+        assert!(plv.data["fragment_id"].is_null());
+        assert_eq!(plv.data["playReason"], json!([]));
         assert!(plv.data.get("time").is_none());
         assert!(plv.data.get("realtime").is_none());
         assert!(plv.data.get("end").is_none());
@@ -298,11 +308,29 @@ mod tests {
         assert_eq!(pld.data["time"], 126);
         assert_eq!(pld.data["realtime"], 126);
         assert_eq!(pld.data["end"], "playend");
+        assert_eq!(pld.data["displayMode"], "");
+        assert_eq!(pld.data["is_audition"], 0);
+        assert!(pld.data["fragment_id"].is_null());
+        assert_eq!(pld.data["playReason"], json!([]));
         assert_eq!(pld.data["download"], 1);
         assert_eq!(pld.data["file"], 1);
         assert_eq!(pld.data["fee"], 1);
         assert_eq!(pld.data["rightSource"], 2);
         assert_eq!(pld.data["vipType"], "11");
+
+        assert_eq!(mode_str(PlaybackPlayMode::RepeatOne), "single");
+        assert_eq!(mode_str(PlaybackPlayMode::PrivateFm), "order");
+        let mut fm = sample(PlaybackEventKind::Started);
+        fm.origin = Some(PlaybackOrigin {
+            kind: PlaybackOriginKind::PrivateFm,
+            entity: None,
+        });
+        assert_eq!(origin_fields(&fm, 12345).0, "userfm");
+        fm.origin = Some(PlaybackOrigin {
+            kind: PlaybackOriginKind::DailyRecommendation,
+            entity: None,
+        });
+        assert_eq!(origin_fields(&fm, 12345).0, "dailySongRecommend");
 
         let encoded = String::from_utf8(encode_records(&[plv, pld])).unwrap();
         assert_eq!(encoded.matches(FIELD_SEP).count(), 4);
