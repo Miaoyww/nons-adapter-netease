@@ -252,26 +252,7 @@ impl Netease {
             "artist" => checked(self.client.artist_sublist(&query)).await?,
             _ => return Err("收藏类型无效".into()),
         };
-        let values = array(
-            &body,
-            if kind == "playlist" {
-                "playlist"
-            } else {
-                "data"
-            },
-        );
-        let more = body
-            .get("more")
-            .or_else(|| body.get("hasMore"))
-            .and_then(Value::as_bool)
-            .unwrap_or(values.len() == COLLECTION_LIMIT);
-        let items = values
-            .iter()
-            .take(COLLECTION_LIMIT)
-            .filter_map(|v| collection(v, kind))
-            .filter(|c| collection_matches(c, kind, filter, owner_id))
-            .collect();
-        Ok(CollectionPage { items, more })
+        Ok(collection_page(&body, kind, offset, filter, owner_id))
     }
 
     pub async fn library_tracks(
@@ -554,6 +535,61 @@ pub(super) fn collection(value: &Value, kind: &str) -> Option<Collection> {
             .map(|v| v as u64),
     })
 }
+fn bool_field_state(value: Option<&Value>) -> &'static str {
+    match value {
+        None => "missing",
+        Some(Value::Bool(true)) => "true",
+        Some(Value::Bool(false)) => "false",
+        Some(_) => "invalid",
+    }
+}
+fn collection_page(
+    body: &Value,
+    kind: &str,
+    offset: u32,
+    filter: &str,
+    owner_id: u64,
+) -> CollectionPage {
+    let values = array(
+        body,
+        if kind == "playlist" {
+            "playlist"
+        } else {
+            "data"
+        },
+    );
+    // On offset=0, NetEase prepends the liked playlist so a limit=30 page returns 31 items
+    // and offset=30 starts after that extra item.
+    let raw_limit = if kind == "playlist" && offset == 0 {
+        COLLECTION_LIMIT + 1
+    } else {
+        COLLECTION_LIMIT
+    };
+    let mut items: Vec<Collection> = values
+        .iter()
+        .take(raw_limit)
+        .filter_map(|v| collection(v, kind))
+        .filter(|c| collection_matches(c, kind, filter, owner_id))
+        .collect();
+    let truncated = items.len() > COLLECTION_LIMIT;
+    items.truncate(COLLECTION_LIMIT);
+    let more_value = body.get("more");
+    let has_more_value = body.get("hasMore");
+    let more = more_value
+        .or(has_more_value)
+        .and_then(Value::as_bool)
+        .unwrap_or(values.len() >= COLLECTION_LIMIT)
+        || truncated;
+    log::info!(
+        target: "nons_adapter_netease::library",
+        "operation=libraryCollections kind={kind} filter={filter} offset={offset} limit={COLLECTION_LIMIT} raw_items={} more_field={} has_more_field={} items={} more={more} truncated={truncated}",
+        values.len(),
+        bool_field_state(more_value),
+        bool_field_state(has_more_value),
+        items.len(),
+    );
+    CollectionPage { items, more }
+}
 fn collection_matches(collection: &Collection, kind: &str, filter: &str, owner_id: u64) -> bool {
     if kind != "playlist" {
         return true;
@@ -752,6 +788,76 @@ mod tests {
         ] {
             assert!(collection_description(&value).is_none());
         }
+    }
+
+    #[test]
+    fn first_playlist_page_keeps_item_after_liked_and_handles_missing_more() {
+        let mut playlists =
+            vec![json!({"id": 1, "name": "Liked", "creator": {"userId": 123}, "specialType": 5})];
+        for id in 2..=31 {
+            playlists.push(json!({"id": id, "name": format!("P{id}"), "creator": {"userId": 456}}));
+        }
+
+        let missing_more =
+            collection_page(&json!({"playlist": playlists}), "playlist", 0, "all", 123);
+        assert_eq!(missing_more.items.len(), 30);
+        assert_eq!(missing_more.items.last().unwrap().id, 31);
+        assert!(missing_more.more);
+
+        let explicit_true = collection_page(
+            &json!({"playlist": playlists, "more": true}),
+            "playlist",
+            0,
+            "all",
+            123,
+        );
+        assert_eq!(explicit_true.items.len(), 30);
+        assert_eq!(explicit_true.items.last().unwrap().id, 31);
+        assert!(explicit_true.more);
+
+        let explicit_false = collection_page(
+            &json!({"playlist": playlists, "more": false}),
+            "playlist",
+            0,
+            "all",
+            123,
+        );
+        assert_eq!(explicit_false.items.len(), 30);
+        assert_eq!(explicit_false.items.last().unwrap().id, 31);
+        assert!(!explicit_false.more);
+
+        let collected =
+            collection_page(&json!({"playlist": playlists}), "playlist", 0, "liked", 123);
+        assert_eq!(collected.items.len(), 30);
+        assert_eq!(collected.items.last().unwrap().id, 31);
+        assert!(collected.more);
+    }
+
+    #[test]
+    fn playlist_page_truncates_to_limit_when_no_liked_playlist_is_prepended() {
+        let playlists: Vec<_> = (1..=31)
+            .map(|id| json!({"id": id, "name": format!("P{id}"), "creator": {"userId": 456}}))
+            .collect();
+        let page = collection_page(
+            &json!({"playlist": playlists, "more": false}),
+            "playlist",
+            0,
+            "all",
+            123,
+        );
+        assert_eq!(page.items.len(), 30);
+        assert_eq!(page.items.last().unwrap().id, 30);
+        assert!(page.more);
+
+        let later_page = collection_page(
+            &json!({"playlist": playlists, "more": false}),
+            "playlist",
+            30,
+            "all",
+            123,
+        );
+        assert_eq!(later_page.items.len(), 30);
+        assert!(!later_page.more);
     }
 
     #[test]
